@@ -11,6 +11,10 @@ import { initHistory, closeHistoryModal } from "./history.js";
 import { showToast } from "./toast.js";
 
 function setupGlobalActions() {
+    // Prevent accidental Edge navigation if a user drops a file outside drop zones
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => e.preventDefault());
+
     if (dom.btnShortcut) {
         dom.btnShortcut.addEventListener("click", async () => {
             dom.btnShortcut.disabled = true;
@@ -43,9 +47,16 @@ function setupGlobalActions() {
     }
 
     if (dom.linkCredit) {
-        dom.linkCredit.addEventListener("click", (e) => {
+        dom.linkCredit.addEventListener("click", async (e) => {
             e.preventDefault();
-            apiPost("/api/open-external", { url: dom.linkCredit.href }).catch(() => {});
+            try {
+                const { ok, data } = await apiPost("/api/open-external", { url: dom.linkCredit.href });
+                if (!ok || !data.success) {
+                    window.open(dom.linkCredit.href, "_blank", "noopener,noreferrer");
+                }
+            } catch {
+                window.open(dom.linkCredit.href, "_blank", "noopener,noreferrer");
+            }
         });
     }
 
@@ -63,7 +74,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     hydrateState(saved);
 
     initTheme();
-    initFolderManager();
+    await initFolderManager();
     initVault();
     initDownloader();
     initHistory();
@@ -71,9 +82,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     setupGlobalActions();
 });
 
-// Resilient Heartbeat
-function sendPing() {
-    apiPost("/api/ping").catch(() => {});
+// Resilient non-overlapping heartbeat with timeout
+let isPinging = false;
+async function sendPing() {
+    if (isPinging) return;
+    isPinging = true;
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 1500);
+    try {
+        await apiPost("/api/ping", null, { signal: controller.signal });
+    } catch {
+    } finally {
+        clearTimeout(tid);
+        isPinging = false;
+    }
 }
 
 setInterval(sendPing, 2000);

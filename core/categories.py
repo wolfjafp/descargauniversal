@@ -15,31 +15,68 @@ _WINDOWS_RESERVED = {
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 }
 
+_PROTECTED_APP_SUBDIRS = frozenset({
+    "app", "core", "img", "motor", "vault", "python_runtime", "_temp", ".git", "docs",
+})
+
+
+def _is_unc_or_device_path(raw: str) -> bool:
+    if not raw or "\x00" in raw:
+        return True
+    s = raw.strip()
+    if s.startswith(("\\\\", "//")):
+        return True
+    drive = os.path.splitdrive(s)[0]
+    return drive.startswith("\\\\")
+
 
 class CategoryManager:
     """Manages destination folders, nested navigation, breadcrumbs, and safe subfolder creation."""
 
     def __init__(self, app_dir: str):
-        self.app_dir = os.path.abspath(app_dir)
+        self.app_dir = os.path.realpath(os.path.abspath(app_dir))
         self.default_root = os.path.join(self.app_dir, "Videos Grabados")
+        self._protected_roots = [
+            os.path.realpath(os.path.join(self.app_dir, sub))
+            for sub in _PROTECTED_APP_SUBDIRS
+        ]
+
+    def is_protected_path(self, candidate: str) -> bool:
+        """Block writing into app internals (`app/`, `core/`, `motor/`, `vault/`, etc.) or `app_dir` root."""
+        real_cand = os.path.realpath(os.path.abspath(candidate))
+        if real_cand == self.app_dir:
+            return True
+        for prot in self._protected_roots:
+            try:
+                if os.path.commonpath([prot, real_cand]) == prot:
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def resolve_path(self, dest: str) -> str:
         base_dir = (dest or "").strip()
-        if not base_dir:
+        if not base_dir or _is_unc_or_device_path(base_dir):
             return self.default_root
         if not os.path.isabs(base_dir):
-            return os.path.abspath(os.path.join(self.app_dir, base_dir))
-        return os.path.normpath(base_dir)
+            candidate = os.path.abspath(os.path.join(self.app_dir, base_dir))
+        else:
+            candidate = os.path.normpath(base_dir)
+        if _is_unc_or_device_path(candidate) or self.is_protected_path(candidate):
+            return self.default_root
+        return candidate
 
     @staticmethod
     def sanitize_category_name(name: str) -> str:
         if not name:
             return ""
-        clean = re.sub(r'[\\/*?:"<>|]', "_", name).strip()
+        clean = re.sub(r"[\x00-\x1f]", "", name)
+        clean = re.sub(r'[\\/*?:"<>|]', "_", clean).strip()
         clean = clean.strip(".")
         if not clean or clean in (".", ".."):
             return ""
-        if clean.upper() in _WINDOWS_RESERVED:
+        stem = clean.split(".", 1)[0].upper()
+        if stem in _WINDOWS_RESERVED:
             clean = f"_{clean}"
         return clean[:100]
 
@@ -49,8 +86,13 @@ class CategoryManager:
         if not clean_cat:
             return resolved
         target = os.path.abspath(os.path.join(resolved, clean_cat))
-        if os.path.commonpath([os.path.abspath(resolved), target]) != os.path.abspath(resolved):
+        try:
+            if os.path.commonpath([os.path.abspath(resolved), target]) != os.path.abspath(resolved):
+                return resolved
+        except ValueError:
             return resolved
+        if self.is_protected_path(target):
+            return self.default_root
         return target
 
     def _build_breadcrumbs(self, abs_path: str) -> List[Dict[str, str]]:
@@ -136,8 +178,13 @@ class CategoryManager:
             return False, "Escribe un nombre de carpeta válido.", ""
 
         target_path = os.path.abspath(os.path.join(resolved, clean_name))
-        if os.path.commonpath([resolved, target_path]) != resolved:
+        try:
+            if os.path.commonpath([resolved, target_path]) != resolved:
+                return False, "Ruta de carpeta no permitida.", ""
+        except ValueError:
             return False, "Ruta de carpeta no permitida.", ""
+        if self.is_protected_path(target_path):
+            return False, "No se pueden crear carpetas dentro de directorios internos del programa.", ""
 
         try:
             os.makedirs(target_path, exist_ok=True)

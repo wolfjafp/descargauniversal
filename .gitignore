@@ -20,14 +20,27 @@ vault/
 # Contenido personal y salidas del usuario
 # ==============================================================================
 Videos Grabados/
+ISIL/
 *.mp4
 *.mkv
 *.webm
+*.mov
+*.avi
+*.m4v
 *.mp3
 *.m4a
+*.wav
+*.ogg
+*.opus
+*.flac
+*.aac
+*.vtt
+*.srt
+*.ttml
 *.part
 *.ytdl
 *.zip
+*.lnk
 
 # ==============================================================================
 # Temporales, caches y artefactos de desarrollo
@@ -38,6 +51,8 @@ __pycache__/
 *$py.class
 .playwright-mcp/
 *.log
+*.tmp
+*.old
 Thumbs.db
 desktop.ini
 .DS_Store
@@ -48,3 +63,4 @@ desktop.ini
 # ==============================================================================
 motor/
 python_runtime/
+*.bin

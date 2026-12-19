@@ -18,21 +18,14 @@ if _APP_DIR not in sys.path:
     sys.path.insert(1, _APP_DIR)
 
 import time
-import socket
 import shutil
 import ctypes
 import threading
 import subprocess
 import webbrowser
 
-from engine import DownloadEngine
+from engine import DownloadEngine, _is_pid_alive
 from server import create_server, AppServer
-
-
-def get_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def find_browser_path():
@@ -70,8 +63,8 @@ def main() -> None:
     os.makedirs(temp_dir, exist_ok=True)
 
     engine = DownloadEngine(app_dir)
-    port = get_free_port()
-    httpd = create_server(port, engine, app_dir)
+    httpd = create_server(0, engine, app_dir)
+    port = httpd.bound_port
 
     server_ready = threading.Event()
 
@@ -83,7 +76,7 @@ def main() -> None:
     server_thread.start()
     server_ready.wait(timeout=5.0)
 
-    app_url = f"http://127.0.0.1:{port}"
+    app_url = f"http://127.0.0.1:{port}/?t={httpd.session_token}"
     browser_path = find_browser_path()
     # Isolated per-PID profile prevents Chromium process handoff collisions & premature "SIN CONEXIÓN"
     edge_profile = os.path.join(temp_dir, f"edge_profile_{os.getpid()}")
@@ -155,8 +148,12 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        # 1. Stop any running yt-dlp / FFmpeg subprocesses cleanly (zero orphans)
+        # 1. Stop any running yt-dlp / FFmpeg / Whisper subprocesses cleanly (zero orphans)
         engine.cancel()
+
+        # 1b. Allow any active portable ZIP export to finish atomically before killing server
+        if AppServer._export_lock.acquire(timeout=15.0):
+            AppServer._export_lock.release()
 
         # 2. Gracefully stop HTTP server
         try:
@@ -176,7 +173,8 @@ def main() -> None:
                 except Exception:
                     pass
 
-        # 4. Purge our isolated profile and remove _temp if empty (safe when multiple instances exist)
+        # 4. Purge our isolated profile + per-PID temp dir, and remove _temp if no other live instance remains
+        shutil.rmtree(engine.temp_dir, ignore_errors=True)
         for _ in range(10):
             if not os.path.exists(edge_profile):
                 break
@@ -187,12 +185,16 @@ def main() -> None:
 
         if os.path.isdir(temp_dir):
             try:
-                # Only wipe entire _temp when no other live instance profile remains inside
-                other_profiles = [
-                    d for d in os.listdir(temp_dir)
-                    if d.startswith("edge_profile_") and d != os.path.basename(edge_profile)
-                ]
-                if not other_profiles:
+                other_live = False
+                for entry in os.listdir(temp_dir):
+                    if entry == os.path.basename(edge_profile) or entry == os.path.basename(engine.temp_dir):
+                        continue
+                    if entry.startswith(("edge_profile_", "inst_")):
+                        suffix = entry.rsplit("_", 1)[-1]
+                        if suffix.isdigit() and _is_pid_alive(int(suffix)):
+                            other_live = True
+                            break
+                if not other_live:
                     shutil.rmtree(temp_dir, ignore_errors=True)
             except Exception:
                 pass

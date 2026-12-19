@@ -1,13 +1,20 @@
-// JOSFER PRO — Extraction Controller, Smart URL/Zoom Parser, Drag & Drop & Inspector
+// JOSFER PRO — Extraction Controller, Smart URL/Zoom Parser, Safe Drag & Drop & Inspector
 import { state } from "./state.js";
 import { dom } from "./dom.js";
-import { apiPost, persistSettings } from "./api.js";
+import { apiGet, apiPost, persistSettings } from "./api.js";
 import { showToast } from "./toast.js";
 
 const URL_RE = /https?:\/\/[^\s<>'"`\]\)]+/gi;
 const CONCAT_URL_RE = /(?<=[^\s=/?&'"(\[<])(https?:\/\/)/gi;
 const ZOOM_HOST_RE = /(?:^|\.)(?:zoom\.(?:us|com|com\.cn)|zoomgov\.com)$/i;
 const PASSCODE_RE = /(?:access\s+passcode|passcode|c[oó]digo\s+de\s+acceso|clave\s+de\s+acceso|contrase[nñ]a|password|clave|pwd)\s*[:=]\s*([^\s,;]+)/i;
+
+const MAX_URLS_DROP_BYTES = 2 * 1024 * 1024; // 2 MB safety cap
+const ALLOWED_URL_DROP_EXT_RE = /\.(?:txt|csv|list|md|urls)$/i;
+
+let cachedAnalysisRaw = null;
+let cachedAnalysisStats = null;
+let inspectSeq = 0;
 
 export function initDownloader() {
     applyHydratedOptions();
@@ -16,6 +23,81 @@ export function initDownloader() {
     setupOptionEvents();
     setupActionButtons();
     updatePrimaryButtonLabel();
+    refreshTranscriptStatus();
+}
+
+function toSafeThumbnailUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    try {
+        const u = new URL(raw.trim());
+        if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+        const h = u.hostname.toLowerCase();
+        if (
+            h === "localhost" || h === "0.0.0.0" || h === "::1" || h === "[::1]" ||
+            /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) ||
+            /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+        ) {
+            return "";
+        }
+        return u.href;
+    } catch {
+        return "";
+    }
+}
+
+export async function refreshTranscriptStatus() {
+    if (!dom.transcriptEngineStatus) return;
+    try {
+        const { ok, data } = await apiGet("/api/transcript-status");
+        if (!ok) return;
+        if (data.installed) {
+            const strong = document.createElement("strong");
+            const sizeVal = Number.isFinite(Number(data.size_mb)) ? Number(data.size_mb) : 0;
+            strong.textContent = `IA local lista (${sizeVal} MB)`;
+            const suffix = document.createTextNode(
+                " · Subtítulos nativos primero, Whisper local si faltan (0% nube)"
+            );
+            dom.transcriptEngineStatus.replaceChildren(strong, suffix);
+        } else {
+            dom.transcriptEngineStatus.textContent =
+                "Subtítulos nativos (0 MB) · Si faltan (TikTok/Instagram), IA local Equilibrado se instala bajo demanda";
+        }
+        if (dom.btnPurgeWhisper) {
+            dom.btnPurgeWhisper.style.display = data.has_files ? "inline-flex" : "none";
+        }
+    } catch {}
+}
+
+function syncModeUI() {
+    const mode = state.downloadMode;
+    const isVideo = mode === "video";
+    const isTranscript = mode === "transcript";
+
+    if (dom.modeSelector) {
+        dom.modeSelector.querySelectorAll(".mode-btn").forEach(btn => {
+            const active = btn.dataset.mode === mode;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", active ? "true" : "false");
+        });
+    }
+
+    dom.qualitySelector.style.opacity = isVideo ? "1" : "0.35";
+    dom.qualitySelector.style.pointerEvents = isVideo ? "auto" : "none";
+    dom.qualitySelector.querySelectorAll(".quality-btn").forEach(btn => {
+        btn.disabled = !isVideo;
+    });
+
+    if (dom.mediaOptionsGrid) {
+        dom.mediaOptionsGrid.style.display = isTranscript ? "none" : "grid";
+    }
+    if (dom.transcriptOptionsPanel) {
+        dom.transcriptOptionsPanel.style.display = isTranscript ? "flex" : "none";
+    }
+    if (dom.tileSubtitles) {
+        const disableSubs = mode === "audio";
+        dom.tileSubtitles.classList.toggle("disabled", disableSubs);
+        dom.chkSubtitles.disabled = disableSubs;
+    }
 }
 
 function applyHydratedOptions() {
@@ -23,13 +105,19 @@ function applyHydratedOptions() {
         btn.classList.toggle("active", btn.dataset.quality === state.selectedQuality);
     });
 
-    dom.chkAudioOnly.checked = state.isAudioOnly;
-    dom.qualitySelector.style.opacity = state.isAudioOnly ? "0.35" : "1";
-    dom.qualitySelector.style.pointerEvents = state.isAudioOnly ? "none" : "auto";
+    if (dom.transcriptLangSelector) {
+        dom.transcriptLangSelector.querySelectorAll(".lang-btn").forEach(btn => {
+            btn.classList.toggle("active", btn.dataset.lang === state.transcriptLang);
+        });
+    }
+    if (dom.chkTranscriptTimestamps) {
+        dom.chkTranscriptTimestamps.checked = state.transcriptTimestamps;
+    }
 
     dom.chkPlaylist.checked = state.isPlaylist;
     dom.chkSubtitles.checked = state.isSubtitles;
     dom.chkMetadata.checked = state.isEmbedMetadata;
+    syncModeUI();
 }
 
 function isZoomUrl(rawUrl) {
@@ -54,7 +142,12 @@ function cleanUrlToken(raw) {
 }
 
 function analyzeUrlsInput(rawText) {
-    const lines = (rawText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const normalized = rawText || "";
+    if (cachedAnalysisRaw === normalized && cachedAnalysisStats) {
+        return cachedAnalysisStats;
+    }
+
+    const lines = normalized.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const seen = new Set();
     let uniqueCount = 0;
     let duplicateCount = 0;
@@ -93,31 +186,45 @@ function analyzeUrlsInput(rawText) {
         }
     }
 
-    return { uniqueCount, duplicateCount, zoomCount, passcodeCount, lines };
+    cachedAnalysisRaw = normalized;
+    cachedAnalysisStats = { uniqueCount, duplicateCount, zoomCount, passcodeCount, lines };
+    return cachedAnalysisStats;
 }
 
-export function getIdleButtonLabel() {
-    const stats = analyzeUrlsInput(dom.txtUrls.value);
-    const noun = state.isAudioOnly ? "Audio" : "Video";
-    const plural = state.isAudioOnly ? "Audios MP3" : "Videos";
+export function getIdleButtonLabel(precomputedStats = null) {
+    const stats = precomputedStats || analyzeUrlsInput(dom.txtUrls.value);
+    const mode = state.downloadMode;
+
+    if (mode === "transcript") {
+        if (stats.uniqueCount === 0) return "Extraer Transcripción (.txt)";
+        if (stats.uniqueCount === 1) return "Transcribir 1 Video (.txt)";
+        return `Transcribir ${stats.uniqueCount} Videos (.txt)`;
+    }
+
+    const isAudio = mode === "audio";
+    const noun = isAudio ? "Audio" : "Video";
+    const plural = isAudio ? "Audios MP3" : "Videos";
 
     if (stats.uniqueCount === 0) {
-        return state.isAudioOnly ? "Descargar Audio (MP3)" : "Descargar Videos";
+        return isAudio ? "Descargar Audio (MP3)" : "Descargar Videos";
     }
     if (stats.uniqueCount === 1) {
-        return stats.zoomCount === 1 && !state.isAudioOnly
+        return stats.zoomCount === 1 && !isAudio
             ? "Descargar 1 Clase de Zoom"
             : `Descargar 1 ${noun}`;
     }
-    if (stats.zoomCount === stats.uniqueCount && !state.isAudioOnly) {
+    if (stats.zoomCount === stats.uniqueCount && !isAudio) {
         return `Descargar ${stats.uniqueCount} Clases de Zoom`;
     }
     return `Descargar ${stats.uniqueCount} ${plural}`;
 }
 
-function updatePrimaryButtonLabel() {
+function updatePrimaryButtonLabel(precomputedStats = null) {
     if (!state.isDownloading && !state.isStarting) {
-        dom.btnStartLabel.textContent = getIdleButtonLabel();
+        const nextLabel = getIdleButtonLabel(precomputedStats);
+        if (dom.btnStartLabel.textContent !== nextLabel) {
+            dom.btnStartLabel.textContent = nextLabel;
+        }
     }
 }
 
@@ -148,6 +255,14 @@ function setupUrlsDragDrop() {
     shell.addEventListener("drop", async (e) => {
         const file = e.dataTransfer?.files?.[0];
         if (file) {
+            if (file.size > MAX_URLS_DROP_BYTES) {
+                showToast("El archivo de enlaces supera el límite permitido (2 MB)", "error");
+                return;
+            }
+            if (file.name && !ALLOWED_URL_DROP_EXT_RE.test(file.name) && file.type && !file.type.startsWith("text/")) {
+                showToast("Arrastra un archivo de texto (.txt) con enlaces", "warning");
+                return;
+            }
             try {
                 const text = await file.text();
                 appendUrlsToBox(text);
@@ -173,13 +288,24 @@ function setupInputEvents() {
         }
     });
 
+    if (dom.previewThumb) {
+        dom.previewThumb.addEventListener("error", () => {
+            dom.previewThumb.style.display = "none";
+            dom.previewThumb.removeAttribute("src");
+        });
+    }
+
     dom.btnClearUrls.addEventListener("click", async () => {
+        inspectSeq++;
         dom.txtUrls.value = "";
         dom.previewCard.style.display = "none";
+        dom.previewThumb.removeAttribute("src");
         handleUrlsInput();
 
-        if (!state.isDownloading) {
+        if (!state.isDownloading && !state.isStarting) {
             try {
+                state.statusEpoch++;
+                state.progressDismissed = false;
                 await apiPost("/api/reset");
                 dom.progressCard.classList.remove("active");
                 dom.btnStartDownload.disabled = false;
@@ -198,7 +324,8 @@ function setupInputEvents() {
             appendUrlsToBox(text);
             showToast("Enlaces pegados", "success");
         } catch {
-            showToast("Permiso de portapapeles no disponible", "warning");
+            dom.txtUrls.focus();
+            showToast("Permiso de portapapeles bloqueado — usa Ctrl+V en el cuadro", "warning");
         }
     });
 
@@ -208,7 +335,9 @@ function setupInputEvents() {
 
     dom.btnInspectUrl.addEventListener("click", inspectUrl);
     dom.btnClosePreview.addEventListener("click", () => {
+        inspectSeq++;
         dom.previewCard.style.display = "none";
+        dom.previewThumb.removeAttribute("src");
     });
 }
 
@@ -219,7 +348,6 @@ function reverseUrlsOrder() {
         return;
     }
 
-    // Group each URL line with any immediately following passcode line so passcodes stay attached
     const blocks = [];
     for (const rawLine of rawLines) {
         const splitLine = rawLine.replace(CONCAT_URL_RE, "\n$1").split("\n").map(s => s.trim()).filter(Boolean);
@@ -248,6 +376,7 @@ function reverseUrlsOrder() {
 }
 
 function handleUrlsInput() {
+    inspectSeq++;
     const stats = analyzeUrlsInput(dom.txtUrls.value);
     const parts = [`${stats.uniqueCount} enlace${stats.uniqueCount === 1 ? "" : "s"}`];
 
@@ -267,12 +396,13 @@ function handleUrlsInput() {
         dom.urlCounter.style.color = "var(--text-orange)";
     } else {
         dom.urlCounter.style.background = "rgba(10, 132, 255, 0.14)";
-        dom.urlCounter.style.color = "var(--accent-blue)";
+        dom.urlCounter.style.color = "var(--text-blue)";
     }
 
-    updatePrimaryButtonLabel();
+    updatePrimaryButtonLabel(stats);
 
-    if (!state.isDownloading && dom.progressCard.classList.contains("active")) {
+    if (!state.isDownloading && !state.isStarting && dom.progressCard.classList.contains("active")) {
+        state.progressDismissed = true;
         dom.progressCard.classList.remove("active");
     }
 }
@@ -285,6 +415,7 @@ async function inspectUrl() {
         return;
     }
 
+    const mySeq = ++inspectSeq;
     const snippet = stats.lines.slice(0, 2).join("\n");
     dom.btnInspectUrl.disabled = true;
     showToast("Consultando información del video...", "info");
@@ -293,15 +424,18 @@ async function inspectUrl() {
             url: snippet,
             cookie_source: state.cookieSource
         });
+        if (mySeq !== inspectSeq) return;
         if (data.success) {
             dom.previewTitle.textContent = data.title;
             dom.previewAuthor.textContent = data.uploader;
             dom.previewDuration.textContent = data.duration;
-            if (data.thumbnail) {
-                dom.previewThumb.src = data.thumbnail;
+            const safeThumb = toSafeThumbnailUrl(data.thumbnail);
+            if (safeThumb) {
+                dom.previewThumb.src = safeThumb;
                 dom.previewThumb.style.display = "block";
             } else {
                 dom.previewThumb.style.display = "none";
+                dom.previewThumb.removeAttribute("src");
             }
             dom.previewCard.style.display = "flex";
             showToast("Información lista", "success");
@@ -309,7 +443,9 @@ async function inspectUrl() {
             showToast(data.error || "No se pudo obtener información", "error");
         }
     } catch {
-        showToast("Error consultando el enlace", "error");
+        if (mySeq === inspectSeq) {
+            showToast("Error consultando el enlace", "error");
+        }
     } finally {
         dom.btnInspectUrl.disabled = false;
     }
@@ -318,6 +454,7 @@ async function inspectUrl() {
 function setupOptionEvents() {
     dom.qualitySelector.querySelectorAll(".quality-btn").forEach(btn => {
         btn.addEventListener("click", () => {
+            if (btn.disabled) return;
             dom.qualitySelector.querySelectorAll(".quality-btn").forEach(b => b.classList.remove("active"));
             btn.classList.add("active");
             state.selectedQuality = btn.dataset.quality;
@@ -325,13 +462,60 @@ function setupOptionEvents() {
         });
     });
 
-    dom.chkAudioOnly.addEventListener("change", (e) => {
-        state.isAudioOnly = e.target.checked;
-        dom.qualitySelector.style.opacity = state.isAudioOnly ? "0.35" : "1";
-        dom.qualitySelector.style.pointerEvents = state.isAudioOnly ? "none" : "auto";
-        persistSettings({ audio_only: state.isAudioOnly });
-        updatePrimaryButtonLabel();
-    });
+    if (dom.modeSelector) {
+        dom.modeSelector.querySelectorAll(".mode-btn").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const nextMode = btn.dataset.mode;
+                if (!["video", "audio", "transcript"].includes(nextMode)) return;
+                state.downloadMode = nextMode;
+                syncModeUI();
+                persistSettings({
+                    download_mode: nextMode,
+                    audio_only: nextMode === "audio"
+                });
+                updatePrimaryButtonLabel();
+                if (nextMode === "transcript") {
+                    refreshTranscriptStatus();
+                }
+            });
+        });
+    }
+
+    if (dom.transcriptLangSelector) {
+        dom.transcriptLangSelector.querySelectorAll(".lang-btn").forEach(btn => {
+            btn.addEventListener("click", () => {
+                dom.transcriptLangSelector.querySelectorAll(".lang-btn").forEach(b => b.classList.remove("active"));
+                btn.classList.add("active");
+                state.transcriptLang = btn.dataset.lang;
+                persistSettings({ transcript_lang: state.transcriptLang });
+            });
+        });
+    }
+
+    if (dom.chkTranscriptTimestamps) {
+        dom.chkTranscriptTimestamps.addEventListener("change", (e) => {
+            state.transcriptTimestamps = e.target.checked;
+            persistSettings({ transcript_timestamps: state.transcriptTimestamps });
+        });
+    }
+
+    if (dom.btnPurgeWhisper) {
+        dom.btnPurgeWhisper.addEventListener("click", async () => {
+            if (!confirm("¿Eliminar el motor IA local (motor/whisper) para liberar espacio? Se volverá a descargar solo si transcribes un video sin subtítulos.")) {
+                return;
+            }
+            dom.btnPurgeWhisper.disabled = true;
+            try {
+                const { data } = await apiPost("/api/transcript-purge");
+                showToast(data.message || "Motor IA eliminado", data.success ? "info" : "warning");
+                await refreshTranscriptStatus();
+            } catch {
+                showToast("Error eliminando motor IA", "error");
+            } finally {
+                dom.btnPurgeWhisper.disabled = false;
+            }
+        });
+    }
 
     dom.chkPlaylist.addEventListener("change", (e) => {
         state.isPlaylist = e.target.checked;
@@ -355,13 +539,22 @@ function setupActionButtons() {
         dom.btnRetryFailed.addEventListener("click", retryFailedDownloads);
     }
 
+    let isRequestingUpdate = false;
     dom.btnUpdateEngine.addEventListener("click", async () => {
+        if (isRequestingUpdate) return;
+        isRequestingUpdate = true;
+        dom.btnUpdateEngine.disabled = true;
         try {
             showToast("Buscando actualización de yt-dlp...", "info");
             const { data } = await apiPost("/api/update-engine");
             showToast(data.message, data.success ? "info" : "warning");
         } catch {
             showToast("Error comunicando con el servidor", "error");
+        } finally {
+            setTimeout(() => {
+                isRequestingUpdate = false;
+                dom.btnUpdateEngine.disabled = false;
+            }, 800);
         }
     });
 }
@@ -374,7 +567,7 @@ async function startDownload() {
     const dest = (state.destination || "").trim();
 
     if (!dest) {
-        showToast("Elige una carpeta donde guardar los videos", "error");
+        showToast("Elige una carpeta donde guardar los archivos", "error");
         return;
     }
     if (stats.uniqueCount === 0) {
@@ -387,37 +580,44 @@ async function startDownload() {
         state.cancelResetTimer = null;
     }
 
+    state.statusEpoch++;
+    state.progressDismissed = false;
     state.isStarting = true;
     dom.btnStartDownload.disabled = true;
-    dom.btnStartLabel.textContent = "Preparando descarga...";
+    dom.btnStartLabel.textContent =
+        state.downloadMode === "transcript" ? "Preparando transcripción..." : "Preparando descarga...";
 
     try {
         const { data } = await apiPost("/api/download", {
             urls: stats.lines,
             destination: dest,
             category: "",
-            mode: state.isAudioOnly ? "audio" : "video",
+            mode: state.downloadMode,
             quality: state.selectedQuality,
-            playlist: state.isPlaylist,
-            subtitles: state.isSubtitles,
-            embed_metadata: state.isEmbedMetadata,
-            cookie_source: state.cookieSource
+            playlist: state.downloadMode === "transcript" ? false : state.isPlaylist,
+            subtitles: state.downloadMode === "video" ? state.isSubtitles : false,
+            embed_metadata: state.downloadMode === "transcript" ? false : state.isEmbedMetadata,
+            cookie_source: state.cookieSource,
+            transcript_lang: state.transcriptLang,
+            transcript_timestamps: state.transcriptTimestamps
         });
 
         if (data.success) {
-            showToast(data.message || "Descarga iniciada", "success");
+            state.isDownloading = true;
+            showToast(data.message || "Proceso iniciado", "success");
             dom.progressCard.classList.add("active");
             dom.btnCancelDownload.style.display = "flex";
-            dom.btnStartLabel.textContent = "Descargando...";
+            dom.btnStartLabel.textContent =
+                state.downloadMode === "transcript" ? "Transcribiendo..." : "Descargando...";
         } else {
             showToast(data.message || "Error al iniciar", "error");
             dom.btnStartDownload.disabled = false;
-            updatePrimaryButtonLabel();
+            updatePrimaryButtonLabel(stats);
         }
     } catch {
         showToast("Error comunicando con el motor", "error");
         dom.btnStartDownload.disabled = false;
-        updatePrimaryButtonLabel();
+        updatePrimaryButtonLabel(stats);
     } finally {
         state.isStarting = false;
     }
@@ -425,6 +625,13 @@ async function startDownload() {
 
 async function retryFailedDownloads() {
     if (state.isDownloading || state.isStarting) return;
+    if (state.cancelResetTimer) {
+        clearTimeout(state.cancelResetTimer);
+        state.cancelResetTimer = null;
+    }
+
+    state.statusEpoch++;
+    state.progressDismissed = false;
     state.isStarting = true;
     dom.btnStartDownload.disabled = true;
     dom.btnStartLabel.textContent = "Reintentando fallidos...";
@@ -434,6 +641,7 @@ async function retryFailedDownloads() {
             cookie_source: state.cookieSource
         });
         if (data.success) {
+            state.isDownloading = true;
             showToast(data.message || "Reintentando enlaces fallidos", "success");
             dom.progressCard.classList.add("active");
             dom.btnCancelDownload.style.display = "flex";
@@ -452,10 +660,15 @@ async function retryFailedDownloads() {
     }
 }
 
+let isCancelling = false;
 async function cancelDownload() {
+    if (isCancelling) return;
+    isCancelling = true;
+    dom.btnCancelDownload.disabled = true;
+    state.statusEpoch++;
     try {
         await apiPost("/api/cancel");
-        showToast("Deteniendo descarga...", "warning");
+        showToast("Deteniendo proceso...", "warning");
         if (state.cancelResetTimer) {
             clearTimeout(state.cancelResetTimer);
         }
@@ -466,5 +679,11 @@ async function cancelDownload() {
                 updatePrimaryButtonLabel();
             }
         }, 1200);
-    } catch {}
+    } catch {
+    } finally {
+        setTimeout(() => {
+            isCancelling = false;
+            dom.btnCancelDownload.disabled = false;
+        }, 500);
+    }
 }

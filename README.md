@@ -39,7 +39,8 @@
 Guardar un video o las clases grabadas de tu instituto no debería implicar páginas llenas de publicidad, instaladores pesados ni llenar tu disco `C:` de archivos basura.
 
 - **Realmente portable:** descomprime y úsalo. No modifica Windows ni instala programas ocultos.
-- **Un solo archivo limpio:** mientras descarga y une el video, audio y portada, trabaja en una carpeta temporal oculta que se borra al terminar. En tu carpeta solo queda tu `.mp4` o `.mp3` listo para ver.
+- **Un solo archivo limpio:** mientras descarga y une el video, audio y portada, trabaja en una carpeta temporal oculta que se borra al terminar. En tu carpeta solo queda tu `.mp4`, `.mp3` o `.txt` listo para usar.
+- **Solo Texto (`.txt`) para TikTok, Instagram, YouTube y Zoom:** elige el modo **Solo Texto (.txt)** para guardar únicamente lo que se habla sin quedarte con el video ni el audio. Si la plataforma tiene subtítulos nativos los extrae al instante (0 MB extra); si no (Instagram, mayoría de TikToks), usa reconocimiento de voz local `whisper.cpp` (100% gratis y privado, instalado bajo demanda dentro de `motor/whisper/`) y elimina el audio temporal al terminar.
 - **Ideal para cursos y clases de Zoom:** pega 5, 20 o 50 enlaces de una sola vez. Detecta automáticamente el código de acceso si viene pegado debajo del enlace y los guarda ordenados (`01 - Clase...`, `02 - Clase...`).
 - **Privacidad real:** tus videos, tu historial y tus sesiones nunca salen de tu computadora.
 - **Compártelo sin miedo:** con un clic dentro de la app (botón **↑**) generas una copia `.zip` lista para pasarle a un amigo, automáticamente limpia de tus cookies, tu historial y tus videos.
@@ -121,7 +122,7 @@ Este repositorio mantiene únicamente el código fuente limpio, sin datos person
    - `yt-dlp.exe` desde [yt-dlp Releases](https://github.com/yt-dlp/yt-dlp/releases)
    - `ffmpeg.exe`, `ffprobe.exe` y sus `.dll` (*gpl-shared*) desde [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds/releases)
    - `qjs.exe` (QuickJS-NG Windows x64, para descifrado JS de YouTube) desde [quickjs-ng Releases](https://github.com/quickjs-ng/quickjs/releases)
-4. Ejecuta `Iniciar.bat` o `Iniciar.vbs`.
+4. Ejecuta `Iniciar.bat` (compatible con `python_runtime/` o Python del sistema) o `Iniciar.vbs` (arranque silencioso con `python_runtime/`).
 
 ### Estructura del proyecto
 
@@ -138,7 +139,8 @@ DOWNLOADER/
 ├── core/                   # Backend modular en Python (0 dependencias externas)
 │   ├── main.py             # Servidor local, ventana Edge dedicada y apagado limpio
 │   ├── server.py           # API REST en 127.0.0.1 con protección anti-CSRF y anti-LFI
-│   ├── engine.py           # Orquestador multihilo yt-dlp/FFmpeg, staging invisible y reintentos
+│   ├── engine.py           # Orquestador multihilo yt-dlp/FFmpeg/Whisper, staging invisible y reintentos
+│   ├── transcriber.py      # Limpieza VTT/SRT y transcripción local bajo demanda con whisper.cpp (0 pip)
 │   ├── url_parser.py       # Limpieza de URLs, claves Zoom y numeración sin colisiones
 │   ├── resolvers.py        # Detección de reproductores embebidos e iframes personalizados
 │   ├── vault.py            # Bóveda de cookies con copias efímeras de solo lectura

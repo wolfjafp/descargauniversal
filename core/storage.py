@@ -9,6 +9,7 @@ import time
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from typing import Any, Dict, List
 
 
@@ -17,11 +18,28 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cookie_source": "file",
     "destination": "",
     "category": "_ROOT_",
+    "download_mode": "video",
     "quality": "best",
     "audio_only": False,
     "playlist": False,
     "subtitles": False,
     "embed_metadata": True,
+    "transcript_lang": "auto",
+    "transcript_timestamps": False,
+}
+
+
+_ENUM_SETTINGS: Dict[str, frozenset] = {
+    "theme_mode": frozenset({"auto", "light", "dark"}),
+    "cookie_source": frozenset({"file", "firefox", "edge", "chrome", "none"}),
+    "download_mode": frozenset({"video", "audio", "transcript"}),
+    "quality": frozenset({"best", "1080", "720"}),
+    "transcript_lang": frozenset({"auto", "es", "en"}),
+}
+
+_STRING_MAX_LEN: Dict[str, int] = {
+    "destination": 512,
+    "category": 120,
 }
 
 
@@ -39,12 +57,22 @@ class StorageManager:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA secure_delete=ON;")
         return conn
 
+    @contextmanager
+    def _session(self):
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._session() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS settings (
@@ -72,15 +100,22 @@ class StorageManager:
 
     def get_settings(self) -> Dict[str, Any]:
         result = dict(DEFAULT_SETTINGS)
-        with self._lock, self._connect() as conn:
+        saved_keys = set()
+        with self._lock, self._session() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
             for row in rows:
                 k = row["key"]
                 if k in result:
                     try:
                         result[k] = json.loads(row["value"])
+                        saved_keys.add(k)
                     except Exception:
                         pass
+        # Seamless migration for existing DBs that only stored legacy `audio_only`
+        if "download_mode" not in saved_keys and result.get("audio_only"):
+            result["download_mode"] = "audio"
+        if result.get("download_mode") not in ("video", "audio", "transcript"):
+            result["download_mode"] = "video"
         return result
 
     def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -96,11 +131,18 @@ class StorageManager:
             if expected_type is bool:
                 v = bool(v)
             elif expected_type is str:
-                v = str(v)
+                v = str(v).strip()
+                if "\x00" in v:
+                    continue
+                if k in _ENUM_SETTINGS and v not in _ENUM_SETTINGS[k]:
+                    continue
+                max_len = _STRING_MAX_LEN.get(k, 64)
+                if len(v) > max_len:
+                    v = v[:max_len]
             allowed_updates.append((k, json.dumps(v), now))
 
         if allowed_updates:
-            with self._lock, self._connect() as conn:
+            with self._lock, self._session() as conn:
                 conn.executemany(
                     """
                     INSERT INTO settings (key, value, updated_at)
@@ -126,7 +168,7 @@ class StorageManager:
         error: str = "",
     ) -> None:
         now = time.time()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._session() as conn:
             conn.execute(
                 """
                 INSERT INTO history (batch_id, url, title, status, is_zoom, output_dir, error, created_at)
@@ -155,7 +197,7 @@ class StorageManager:
 
     def list_history(self, limit: int = 80) -> List[Dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 200))
-        with self._lock, self._connect() as conn:
+        with self._lock, self._session() as conn:
             rows = conn.execute(
                 """
                 SELECT id, batch_id, url, title, status, is_zoom, output_dir, error, created_at
@@ -191,7 +233,8 @@ class StorageManager:
             try:
                 conn.execute("DELETE FROM history")
                 conn.commit()
-                # Physically compact SQLite pages so deleted titles/URLs leave zero slack traces
+                # Physically compact SQLite pages AND truncate WAL so deleted titles/URLs leave zero slack traces
                 conn.execute("VACUUM")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             finally:
                 conn.close()

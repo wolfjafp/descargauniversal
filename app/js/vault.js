@@ -1,4 +1,4 @@
-// JOSFER PRO — Cookie & Authentication Vault Controller (with Drag & Drop .txt)
+// JOSFER PRO — Cookie & Authentication Vault Controller (Race-Safe & Accessible)
 import { state } from "./state.js";
 import { dom } from "./dom.js";
 import { apiGet, apiPost, persistSettings } from "./api.js";
@@ -11,6 +11,12 @@ const SOURCE_LABELS = {
     chrome: "Google Chrome",
     none: "Sin Cookies (Público)"
 };
+
+const MAX_COOKIE_DROP_BYTES = 1 * 1024 * 1024; // 1 MB safety cap for drag & drop
+const ALLOWED_DROP_EXT_RE = /\.(?:txt|cookies)$/i;
+
+let vaultSeq = 0;
+let previousFocusEl = null;
 
 export function initVault() {
     updateVaultStatus();
@@ -62,9 +68,10 @@ function renderHealthBanner(data) {
 }
 
 async function updateVaultStatus() {
+    const mySeq = ++vaultSeq;
     try {
         const { ok, data } = await apiGet("/api/vault-status");
-        if (!ok) return;
+        if (!ok || mySeq !== vaultSeq) return;
 
         if (data.has_vault) {
             const kb = Math.max(1, Math.round(data.size_bytes / 1024));
@@ -118,16 +125,40 @@ async function updateVaultStatus() {
     } catch {}
 }
 
+function trapModalTab(modalEl, e) {
+    if (e.key !== "Tab" || !modalEl.classList.contains("active")) return;
+    const focusables = [...modalEl.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(el => el.offsetParent !== null);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+    }
+}
+
 function openVaultModal() {
+    previousFocusEl = document.activeElement;
     updateVaultStatus();
     dom.vaultModal.classList.add("active");
+    dom.btnCloseVaultModal.focus();
 }
 
 export function closeVaultModal() {
+    if (!dom.vaultModal.classList.contains("active")) return;
     dom.vaultModal.classList.remove("active");
+    if (previousFocusEl && typeof previousFocusEl.focus === "function") {
+        previousFocusEl.focus();
+        previousFocusEl = null;
+    }
 }
 
 async function saveRawCookieContent(content) {
+    dom.btnSavePastedCookies.disabled = true;
     try {
         const { data } = await apiPost("/api/vault-paste", { content });
         if (data.success) {
@@ -142,6 +173,8 @@ async function saveRawCookieContent(content) {
         }
     } catch {
         showToast("Error al guardar cookies", "error");
+    } finally {
+        dom.btnSavePastedCookies.disabled = false;
     }
 }
 
@@ -166,6 +199,14 @@ function setupVaultDragDrop() {
     card.addEventListener("drop", async (e) => {
         const file = e.dataTransfer?.files?.[0];
         if (!file) return;
+        if (file.size > MAX_COOKIE_DROP_BYTES) {
+            showToast("El archivo de cookies supera el límite permitido (1 MB)", "error");
+            return;
+        }
+        if (file.name && !ALLOWED_DROP_EXT_RE.test(file.name) && file.type && !file.type.startsWith("text/")) {
+            showToast("Solo se aceptan archivos de texto (.txt) con cookies Netscape", "warning");
+            return;
+        }
         try {
             const text = await file.text();
             await saveRawCookieContent(text);
@@ -176,12 +217,9 @@ function setupVaultDragDrop() {
 }
 
 function setupVaultEvents() {
-    dom.vaultPill.addEventListener("click", openVaultModal);
-    dom.vaultPill.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openVaultModal();
-        }
+    dom.vaultPill.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        openVaultModal();
     });
     dom.btnImportVault.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -191,6 +229,7 @@ function setupVaultEvents() {
     dom.vaultModal.addEventListener("click", (e) => {
         if (e.target === dom.vaultModal) closeVaultModal();
     });
+    dom.vaultModal.addEventListener("keydown", (e) => trapModalTab(dom.vaultModal, e));
 
     dom.cookieSourceRadios.forEach(radio => {
         radio.addEventListener("change", (e) => {
@@ -201,7 +240,11 @@ function setupVaultEvents() {
         });
     });
 
+    let isImporting = false;
     dom.btnModalImportFile.addEventListener("click", async () => {
+        if (isImporting) return;
+        isImporting = true;
+        dom.btnModalImportFile.disabled = true;
         try {
             const { data } = await apiPost("/api/vault-import");
             if (data.success) {
@@ -214,11 +257,14 @@ function setupVaultEvents() {
             }
         } catch {
             showToast("Error al importar llaves", "error");
+        } finally {
+            isImporting = false;
+            dom.btnModalImportFile.disabled = false;
         }
     });
 
     dom.btnModalTogglePaste.addEventListener("click", () => {
-        const isHidden = (dom.vaultPasteBox.style.display === "none" || !dom.vaultPasteBox.style.display);
+        const isHidden = (getComputedStyle(dom.vaultPasteBox).display === "none");
         dom.vaultPasteBox.style.display = isHidden ? "flex" : "none";
         if (isHidden) dom.txtPasteCookies.focus();
     });
@@ -232,14 +278,23 @@ function setupVaultEvents() {
         await saveRawCookieContent(content);
     });
 
+    let isClearing = false;
     async function clearVaultAction() {
+        if (isClearing) return;
         if (!confirm("¿Deseas eliminar las cookies de la bóveda local?")) return;
+        isClearing = true;
+        dom.btnModalClearVault.disabled = true;
+        dom.btnClearVault.disabled = true;
         try {
             await apiPost("/api/vault-clear");
             showToast("Bóveda purgada", "info");
             updateVaultStatus();
         } catch {
             showToast("Error al vaciar bóveda", "error");
+        } finally {
+            isClearing = false;
+            dom.btnModalClearVault.disabled = false;
+            dom.btnClearVault.disabled = false;
         }
     }
 

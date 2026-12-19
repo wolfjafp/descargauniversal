@@ -13,6 +13,7 @@ import base64
 import codecs
 import socket
 import hashlib
+import ipaddress
 import http.cookiejar
 import urllib.error
 import urllib.request
@@ -22,9 +23,8 @@ from typing import Dict, Any, List, Optional, Tuple
 
 
 _STRICT_SSL_CTX = ssl.create_default_context()
-_RELAXED_SSL_CTX = ssl.create_default_context()
-_RELAXED_SSL_CTX.check_hostname = False
-_RELAXED_SSL_CTX.verify_mode = ssl.CERT_NONE
+_MAX_HTTP_BODY_BYTES = 5 * 1024 * 1024  # 5 MB safety cap against OOM
+_MAX_EXPANDED_EPISODES = 250
 
 _DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -56,7 +56,7 @@ _KNOWN_EMBED_HOSTS = (
     "muse.ai/embed",
     "videos.sproutvideo.com",
     "play.vidyard.com",
-    "bunnycdn",
+    "bunnycdn.com",
     "b-cdn.net",
 )
 
@@ -64,6 +64,108 @@ _DIRECT_MEDIA_RE = re.compile(
     r"""(?P<url>https?:(?:\\/|/){2}[^"'<>\s)\]]+\.(?:m3u8|mpd|mp4|webm)(?:\?[^"'<>\s)\]]*)?)""",
     re.IGNORECASE,
 )
+
+
+def _is_public_ip(raw_ip: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(raw_ip)
+        return not (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    except ValueError:
+        return False
+
+
+def is_safe_public_http_url(url: str, resolve_dns: bool = True) -> bool:
+    """Validate strictly http/https URL targeting a public non-loopback/non-LAN host."""
+    if not url or not isinstance(url, str):
+        return False
+    clean = url.strip()
+    if not clean or clean.startswith("-") or any(ord(c) < 32 or c == "\x7f" for c in clean):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(clean)
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    # Fast literal-IP check before DNS
+    try:
+        if not _is_public_ip(host):
+            return False
+        return True
+    except Exception:
+        pass
+    if not resolve_dns:
+        return True
+    try:
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not infos:
+            return False
+        for info in infos:
+            addr = info[4][0]
+            if not _is_public_ip(addr):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _matches_embed_host(candidate_url: str) -> bool:
+    """Match parsed hostname (+ optional path prefix) against _KNOWN_EMBED_HOSTS (never raw substring)."""
+    try:
+        parsed = urllib.parse.urlparse(candidate_url)
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    if not host:
+        return False
+    for entry in _KNOWN_EMBED_HOSTS:
+        if "/" in entry:
+            e_host, e_path = entry.split("/", 1)
+            if (host == e_host or host.endswith("." + e_host)) and path.startswith("/" + e_path):
+                return True
+        else:
+            if host == entry or host.endswith("." + entry):
+                return True
+    return False
+
+
+class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block non-HTTP schemes, HTTPS->HTTP downgrades, SSRF private-IP hops, and cross-origin cookie leaks."""
+
+    def __init__(self, origin_host: str):
+        super().__init__()
+        self._origin_host = (origin_host or "").lower()
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old_parsed = urllib.parse.urlparse(req.full_url)
+        new_parsed = urllib.parse.urlparse(newurl)
+        if new_parsed.scheme.lower() not in ("http", "https"):
+            raise urllib.error.URLError("Esquema de redirección no permitido.")
+        if old_parsed.scheme.lower() == "https" and new_parsed.scheme.lower() != "https":
+            raise urllib.error.URLError("Degradación HTTPS->HTTP bloqueada.")
+        if not is_safe_public_http_url(newurl, resolve_dns=True):
+            raise urllib.error.URLError("Destino de redirección privado o no permitido.")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            new_host = (new_parsed.hostname or "").lower()
+            if self._origin_host and new_host != self._origin_host and not new_host.endswith("." + self._origin_host):
+                new_req.remove_header("Cookie")
+                new_req.remove_header("Authorization")
+        return new_req
 
 
 def _http_fetch(
@@ -74,9 +176,12 @@ def _http_fetch(
     cookie_file: Optional[str] = None,
 ) -> str:
     """
-    Fetch URL text using verified TLS first (with optional Mozilla Netscape cookie jar),
-    falling back to relaxed TLS only on upstream SSL certificate errors.
+    Fetch URL text strictly over verified TLS (`_STRICT_SSL_CTX`) with SSRF protection,
+    no File/FTP/Data handlers, bounded response size (5 MB), and origin-scoped cookies.
     """
+    if not is_safe_public_http_url(url, resolve_dns=True):
+        raise urllib.error.URLError("URL bloqueada por validación de seguridad (esquema o destino privado).")
+
     req_headers = {
         "User-Agent": _DEFAULT_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -85,28 +190,38 @@ def _http_fetch(
     if headers:
         req_headers.update(headers)
 
-    handlers: List[Any] = []
+    origin_host = (urllib.parse.urlparse(url).hostname or "").lower()
+
+    # Build minimal OpenerDirector (explicitly excludes FileHandler, FTPHandler, DataHandler)
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPHandler())
+    opener.add_handler(urllib.request.HTTPSHandler(context=_STRICT_SSL_CTX))
+    opener.add_handler(_SafeHttpRedirectHandler(origin_host))
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+
     if cookie_file:
         try:
             jar = http.cookiejar.MozillaCookieJar()
-            jar.load(cookie_file, ignore_discard=True, ignore_expires=True)
-            handlers.append(urllib.request.HTTPCookieProcessor(jar))
+            jar.load(cookie_file, ignore_discard=True, ignore_expires=False)
+            opener.add_handler(urllib.request.HTTPCookieProcessor(jar))
         except Exception:
             pass
 
     req = urllib.request.Request(url, data=data, headers=req_headers)
-
-    def _open(ctx):
-        opener = urllib.request.build_opener(*handlers, urllib.request.HTTPSHandler(context=ctx))
-        with opener.open(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
-
-    try:
-        return _open(_STRICT_SSL_CTX)
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, ssl.SSLError):
-            return _open(_RELAXED_SSL_CTX)
-        raise
+    with opener.open(req, timeout=timeout) as resp:
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_HTTP_BODY_BYTES:
+                chunks.append(chunk[: _MAX_HTTP_BODY_BYTES - (total - len(chunk))])
+                break
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def _extract_page_meta(page_html: str) -> Tuple[str, str]:
@@ -152,12 +267,14 @@ def _check_dns(host: str, port: int) -> bool:
 
 
 def check_stream_health(stream_url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[bool, str]:
-    """Fast pre-flight DNS & HLS playlist segment host check."""
+    """Fast pre-flight URL safety, DNS & HLS playlist segment host check."""
+    if not is_safe_public_http_url(stream_url, resolve_dns=False):
+        return False, "La URL del stream devuelta por la web de origen no es válida o no está permitida."
     try:
         parsed = urllib.parse.urlparse(stream_url)
         host = parsed.hostname
         if not host:
-            return True, ""
+            return False, "La URL del stream no contiene un servidor válido."
 
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         if not _check_dns(host, port):
@@ -223,7 +340,7 @@ def discover_embedded_stream(url: str, cookie_file: Optional[str] = None, _depth
     for m in re.finditer(r'<iframe[^>]+(?:src|data-src)=["\']([^"\']+)["\']', page_html, re.I):
         cand = _normalize_candidate(m.group(1))
         low = cand.lower()
-        if any(host in low for host in _KNOWN_EMBED_HOSTS):
+        if _matches_embed_host(cand) and is_safe_public_http_url(cand, resolve_dns=False):
             return {
                 "resolved": True,
                 "stream_url": cand,
@@ -237,7 +354,7 @@ def discover_embedded_stream(url: str, cookie_file: Optional[str] = None, _depth
             }
         if (
             _depth == 0
-            and low.startswith(("http://", "https://"))
+            and is_safe_public_http_url(cand, resolve_dns=False)
             and any(tok in low for tok in ("embed", "player", "video", "stream", "watch"))
             and not any(ad in low for ad in ("doubleclick", "ads", "recaptcha", "captcha", "analytics", "facebook.com/plugins"))
         ):
@@ -253,7 +370,7 @@ def discover_embedded_stream(url: str, cookie_file: Optional[str] = None, _depth
         for m in re.finditer(pat, page_html, re.I):
             cand = _normalize_candidate(m.group(1))
             low = cand.lower()
-            if low.startswith(("http://", "https://")) and any(
+            if is_safe_public_http_url(cand, resolve_dns=False) and any(
                 ext in low for ext in (".m3u8", ".mpd", ".mp4", ".webm", "vimeo", "youtube", "stream")
             ):
                 return {
@@ -273,6 +390,8 @@ def discover_embedded_stream(url: str, cookie_file: Optional[str] = None, _depth
     for m in _DIRECT_MEDIA_RE.finditer(page_html):
         cand = _normalize_candidate(m.group("url"))
         low = cand.lower()
+        if not is_safe_public_http_url(cand, resolve_dns=False):
+            continue
         if any(skip in low for skip in ("doubleclick", "googlesyndication", "analytics", "poster", "thumb", "sprite", "preview")):
             continue
         candidates.append(cand)
@@ -291,10 +410,17 @@ def discover_embedded_stream(url: str, cookie_file: Optional[str] = None, _depth
             ],
         }
 
-    # 4. 1-hop follow into custom video-player iframes (e.g. university/academy self-hosted embeds)
+    # 4. 1-hop follow into custom video-player iframes (NEVER forward cookies cross-origin!)
     if _depth == 0:
+        origin_host = (parsed_origin.hostname or "").lower()
         for iframe_url in generic_iframes[:2]:
-            nested = discover_embedded_stream(iframe_url, cookie_file=cookie_file, _depth=1)
+            iframe_host = (urllib.parse.urlparse(iframe_url).hostname or "").lower()
+            same_origin = bool(origin_host and (iframe_host == origin_host or iframe_host.endswith("." + origin_host)))
+            nested = discover_embedded_stream(
+                iframe_url,
+                cookie_file=cookie_file if same_origin else None,
+                _depth=1,
+            )
             if nested and nested.get("resolved"):
                 if title and not nested.get("title"):
                     nested["title"] = title
@@ -369,6 +495,8 @@ class HentaiLaResolver(BaseResolver):
             player_url = iframe_m.group(1)
             if player_url.startswith("//"):
                 player_url = "https:" + player_url
+            if not is_safe_public_http_url(player_url, resolve_dns=False):
+                return None
 
             player_html = _http_fetch(player_url, headers={"Referer": url}, timeout=12)
             token_m = re.search(
@@ -389,6 +517,9 @@ class HentaiLaResolver(BaseResolver):
             if uri.startswith("//"):
                 uri = "https:" + uri
             api_url = urllib.parse.urljoin(uri, "api.php")
+            api_host = (urllib.parse.urlparse(api_url).hostname or "").lower()
+            if not any(api_host == d or api_host.endswith("." + d) for d in self.DOMAINS):
+                return None
 
             post_data = urllib.parse.urlencode(
                 {"action": "zarat_get_data_player_ajax", "a": config.get("en"), "b": config.get("iv")}
@@ -406,7 +537,7 @@ class HentaiLaResolver(BaseResolver):
             )
             sources = json.loads(api_text).get("data", {}).get("sources", [])
             stream_url = sources[0].get("src") if sources else None
-            if not stream_url:
+            if not stream_url or not is_safe_public_http_url(stream_url, resolve_dns=False):
                 return None
 
             is_healthy, health_err = check_stream_health(stream_url, {"Referer": "https://hentaila.tv/"})
@@ -473,6 +604,9 @@ class VeoHentaiResolver(BaseResolver):
                             return first_res
                     return None
                 target_player_url = ifr_m.group(1)
+                tp_host = (urllib.parse.urlparse(target_player_url).hostname or "").lower()
+                if tp_host != "hentaiplayer.com" and not tp_host.endswith(".hentaiplayer.com"):
+                    return None
 
             wrapper_html = _http_fetch(target_player_url, headers={"Referer": "https://veohentai.com/"}, timeout=12)
             li_m = re.search(r'data-id=["\'](/player\.php\?[^"\']+)["\']', wrapper_html)
@@ -555,7 +689,7 @@ class VeoHentaiResolver(BaseResolver):
                 timeout=10,
             )
             video_url = json.loads(api_text).get("url")
-            if not video_url:
+            if not video_url or not is_safe_public_http_url(video_url, resolve_dns=False):
                 return None
 
             is_healthy, health_err = check_stream_health(video_url)
@@ -617,7 +751,7 @@ def expand_single_url(url: str) -> List[str]:
             if resolver.can_handle(clean_url):
                 eps = resolver.expand_series(clean_url)
                 if eps:
-                    return eps
+                    return eps[:_MAX_EXPANDED_EPISODES]
         except Exception:
             pass
 

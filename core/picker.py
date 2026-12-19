@@ -364,16 +364,44 @@ def pick_file(title: str = "Importar archivo de cookies (.txt)", initial_path: s
     )
 
 
+def _system_bin(rel_subpath: str) -> str:
+    """Resolve authentic Windows system binaries anchored to %SystemRoot% (anti-PATH hijack)."""
+    sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(sys_root, rel_subpath)
+
+
+def _get_windows_desktop_dir(fallback: str) -> str:
+    """Resolve real Windows Desktop path including OneDrive Desktop redirection via SHGetKnownFolderPath."""
+    try:
+        folder_id = GUID.from_str("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}")  # FOLDERID_Desktop
+        p_path = wintypes.LPWSTR()
+        sh_get = shell32.SHGetKnownFolderPath
+        sh_get.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(wintypes.LPWSTR)]
+        sh_get.restype = ctypes.c_long
+        if sh_get(ctypes.byref(folder_id), 0, None, ctypes.byref(p_path)) == S_OK and p_path.value:
+            desktop = p_path.value
+            CoTaskMemFree(ctypes.cast(p_path, ctypes.c_void_p))
+            if os.path.isdir(desktop):
+                return desktop
+    except Exception:
+        pass
+    home_desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+    return home_desktop if os.path.isdir(home_desktop) else fallback
+
+
 def open_in_explorer(path: str) -> bool:
     """
-    Open folder in Windows File Explorer AND force the Explorer window directly to the
-    foreground over Edge (both when creating a new Explorer window and when Windows 11
-    reuses an existing tabbed Explorer window).
+    Open an existing local directory in Windows File Explorer AND force the Explorer
+    window directly to the foreground over Edge. Refuses files and UNC paths.
     """
-    if not path or not os.path.exists(path):
+    if not path or "\x00" in path or path.strip().startswith(("\\\\", "//")):
+        return False
+    if not os.path.isdir(path):
         return False
 
     norm_path = os.path.normpath(os.path.abspath(path))
+    if os.path.splitdrive(norm_path)[0].startswith("\\\\"):
+        return False
     folder_label = (os.path.basename(norm_path) or norm_path.rstrip("\\")).lower()
     before = _list_explorer_windows()
 
@@ -465,7 +493,7 @@ def create_desktop_shortcut(app_dir: str):
 
     try:
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            [_system_bin(r"System32\WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -483,7 +511,9 @@ def create_desktop_shortcut(app_dir: str):
         return False, f"Error creando acceso directo: {e}", ""
 
 
-_EXPORT_SKIP_DIRS = {"_temp", "__pycache__", ".playwright-mcp", ".git", "logs"}
+_EXPORT_SKIP_DIRS = {"_temp", "__pycache__", ".playwright-mcp", ".git", "logs", "whisper"}
+_EXPORT_SKIP_EXTS = (".pyc", ".pyo", ".old", ".tmp", ".part", ".log", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".bin")
+_EXPORT_SKIP_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store", ".env", "cookies.txt"})
 _EXPORT_EMPTY_ROOT_DIRS = {"vault", "Videos Grabados"}
 _EXPORT_ROOT_FILES = {"Iniciar.bat", "Iniciar.vbs", "README.md"}
 _EXPORT_INCLUDE_DIRS = {"app", "core", "img", "motor", "python_runtime"}
@@ -501,9 +531,7 @@ def export_clean_portable_zip(app_dir: str, out_zip_path: str = "", reveal_in_ex
     if out_zip_path:
         zip_path = os.path.abspath(out_zip_path)
     else:
-        desktop = os.path.join(os.path.expanduser("~"), "Desktop")
-        if not os.path.isdir(desktop):
-            desktop = abs_app
+        desktop = _get_windows_desktop_dir(abs_app)
         zip_path = os.path.join(desktop, "JOSFER_PRO_Portable.zip")
 
     tmp_zip = zip_path + ".tmp"
@@ -530,7 +558,13 @@ def export_clean_portable_zip(app_dir: str, out_zip_path: str = "", reveal_in_ex
                 for dirpath, dirnames, filenames in os.walk(base_dir):
                     dirnames[:] = [d for d in sorted(dirnames) if d not in _EXPORT_SKIP_DIRS]
                     for fname in sorted(filenames):
-                        if fname.endswith((".pyc", ".pyo")):
+                        low_f = fname.lower()
+                        if (
+                            low_f in _EXPORT_SKIP_NAMES
+                            or low_f.endswith(_EXPORT_SKIP_EXTS)
+                            or low_f.startswith(".env.")
+                            or "cookies" in low_f and low_f.endswith(".txt")
+                        ):
                             continue
                         full_p = os.path.join(dirpath, fname)
                         rel = os.path.relpath(full_p, abs_app).replace("\\", "/")
@@ -543,7 +577,7 @@ def export_clean_portable_zip(app_dir: str, out_zip_path: str = "", reveal_in_ex
             try:
                 before = _list_explorer_windows()
                 subprocess.Popen(
-                    ["explorer.exe", f"/select,{zip_path}"],
+                    [_system_bin("explorer.exe"), f"/select,{zip_path}"],
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
                 deadline = time.time() + 1.5

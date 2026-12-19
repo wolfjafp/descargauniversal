@@ -1,28 +1,43 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-set PYTHONDONTWRITEBYTECODE=1
+pushd "%~dp0" || exit /b 1
+set "PYTHONDONTWRITEBYTECODE=1"
 
-if exist ".\python_runtime\pythonw.exe" (
-    start "" ".\python_runtime\pythonw.exe" -B "core\main.py"
-    exit
+if not exist "%CD%\core\main.py" (
+    echo.
+    echo =======================================================
+    echo   [ERROR] No se encontro core\main.py
+    echo   Asegurate de descomprimir todo el paquete completo.
+    echo =======================================================
+    echo.
+    popd
+    pause
+    exit /b 1
 )
 
-if exist ".\python_runtime\python.exe" (
-    start "" ".\python_runtime\python.exe" -B "core\main.py"
-    exit
+if exist "%CD%\python_runtime\pythonw.exe" (
+    start "" "%CD%\python_runtime\pythonw.exe" -B "%CD%\core\main.py"
+    popd
+    exit /b 0
 )
 
-where pythonw >nul 2>nul
-if %ERRORLEVEL% equ 0 (
-    start "" pythonw -B "core\main.py"
-    exit
+if exist "%CD%\python_runtime\python.exe" (
+    start "" "%CD%\python_runtime\python.exe" -B "%CD%\core\main.py"
+    popd
+    exit /b 0
 )
 
-where python >nul 2>nul
-if %ERRORLEVEL% equ 0 (
-    start "" python -B "core\main.py"
-    exit
+for %%P in (pythonw.exe python.exe) do (
+    for /f "delims=" %%I in ('where "%%P" 2^>nul') do (
+        echo "%%~fI" | findstr /i "\\Microsoft\\WindowsApps\\" >nul
+        if errorlevel 1 (
+            if /i not "%%~dpI"=="%CD%\" (
+                start "" "%%~fI" -B "%CD%\core\main.py"
+                popd
+                exit /b 0
+            )
+        )
+    )
 )
 
 echo.
@@ -31,4 +46,6 @@ echo   [ERROR] No se encontro el entorno portatil de Python
 echo   Asegurate de descomprimir todo el paquete completo.
 echo =======================================================
 echo.
+popd
 pause
+exit /b 1
