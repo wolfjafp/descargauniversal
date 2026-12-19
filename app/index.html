@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="auto">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JOSFER PRO — Descargador Universal</title>
+    <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="ambient-glow"></div>
+
+    <div class="app-window">
+        <!-- HEADER -->
+        <header class="app-header">
+            <div class="brand-group">
+                <div class="brand-logo-wrap">
+                    <svg class="brand-logo-svg" viewBox="0 0 48 48" width="40" height="40" fill="none" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="appleGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stop-color="#0A84FF" />
+                                <stop offset="100%" stop-color="#30D158" />
+                            </linearGradient>
+                        </defs>
+                        <rect width="48" height="48" rx="14" class="logo-bg" />
+                        <path d="M24 12V27M24 27L18.5 21.5M24 27L29.5 21.5" stroke="url(#appleGrad)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M14 31C17 34 31 34 34 31" stroke="url(#appleGrad)" stroke-width="2.6" stroke-linecap="round" opacity="0.9"/>
+                        <circle cx="24" cy="35" r="1.5" fill="#30D158"/>
+                    </svg>
+                </div>
+                <div class="brand-info">
+                    <div class="brand-title-row">
+                        <h1>JOSFER</h1>
+                        <span class="pro-badge">PRO</span>
+                    </div>
+                    <p class="brand-subtitle">Descargador Universal de Videos</p>
+                </div>
+            </div>
+
+            <div class="header-controls">
+                <!-- THEME SWITCHER -->
+                <button class="btn-theme-toggle" id="btnThemeToggle" title="Cambiar aspecto (Auto / Claro / Oscuro)" type="button">
+                    <span class="theme-icon" id="themeIcon">⚙️</span>
+                    <span class="theme-label" id="themeLabel">Auto</span>
+                </button>
+
+                <!-- STATUS BADGE -->
+                <div class="status-indicator" id="statusIndicator">
+                    <span class="pulse-dot"></span>
+                    <span class="status-text" id="statusText">LISTO</span>
+                </div>
+
+                <!-- HEADER ICON ACTIONS -->
+                <div class="header-icon-group">
+                    <button class="btn-icon" id="btnHistory" title="Historial de descargas" aria-label="Historial de descargas" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9"></circle>
+                            <polyline points="12 7 12 12 15.5 14"></polyline>
+                        </svg>
+                    </button>
+
+                    <button class="btn-icon" id="btnShortcut" title="Crear acceso directo en el Escritorio" aria-label="Crear acceso directo en el Escritorio" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path>
+                        </svg>
+                    </button>
+
+                    <button class="btn-icon" id="btnExportPortable" title="Exportar copia limpia (.zip) en el Escritorio para compartir sin tus cookies ni videos" aria-label="Exportar copia limpia para compartir" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+                            <polyline points="16 6 12 2 8 6"></polyline>
+                            <line x1="12" y1="2" x2="12" y2="15"></line>
+                        </svg>
+                    </button>
+
+                    <button class="btn-icon" id="btnUpdateEngine" title="Actualizar motor yt-dlp" aria-label="Actualizar motor yt-dlp" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- MAIN VIEW -->
+        <main class="app-body">
+            <!-- STEP 1: DESTINATION NAVIGATOR (iOS FILES / FINDER STYLE) -->
+            <section class="card-section">
+                <div class="section-header">
+                    <div class="label-with-icon">
+                        <span class="step-badge">1</span>
+                        <span class="section-title">¿Dónde guardar tus videos?</span>
+                    </div>
+                    <div class="folder-actions-row">
+                        <button class="btn-ios-pill" id="btnBrowseFolder" title="Elegir cualquier carpeta en tu computadora" type="button">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                            </svg>
+                            <span>Cambiar</span>
+                        </button>
+                        <button class="btn-ios-pill accent" id="btnNewFolder" title="Crear una carpeta nueva dentro de la ubicación actual" type="button">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="12" y1="5" x2="12" y2="19"></line>
+                                <line x1="5" y1="12" x2="19" y2="12"></line>
+                            </svg>
+                            <span>Nueva carpeta</span>
+                        </button>
+                        <button class="btn-ios-pill" id="btnOpenFolder" title="Abrir esta carpeta en Windows" type="button">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/>
+                            </svg>
+                            <span>Abrir</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- CLICKABLE BREADCRUMB BAR -->
+                <div class="folder-location-bar">
+                    <button class="btn-folder-up" id="btnFolderUp" title="Volver a la carpeta anterior" aria-label="Subir un nivel" style="display: none;" type="button">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="15 18 9 12 15 6"></polyline>
+                        </svg>
+                    </button>
+                    <nav class="breadcrumb-trail" id="folderBreadcrumbs" aria-label="Ruta de guardado">
+                        <!-- Breadcrumbs injected dynamically -->
+                    </nav>
+                </div>
+                <div class="folder-full-path" id="folderFullPath" title="">Videos Grabados</div>
+
+                <!-- INLINE NEW FOLDER CREATOR -->
+                <div class="inline-subcat-create" id="subcatBox">
+                    <div class="subcat-prompt" id="subcatPrompt">Crear carpeta aquí:</div>
+                    <div class="subcat-input-row">
+                        <input type="text" id="txtNewCat" placeholder="Ej: Clases 2026 4to Ciclo, Base de Datos..." spellcheck="false">
+                        <button class="btn-sm-primary" id="btnConfirmCat" type="button">Crear y entrar</button>
+                        <button class="btn-sm-ghost" id="btnCancelCat" type="button">Cancelar</button>
+                    </div>
+                </div>
+
+                <!-- SUBFOLDER CHIPS (ONLY VISIBLE WHEN SUBFOLDERS EXIST) -->
+                <div class="subfolders-strip" id="subfoldersStrip" style="display: none;">
+                    <span class="subfolders-label">Carpetas aquí dentro (toca para entrar):</span>
+                    <div class="subfolders-chips" id="subfoldersChips"></div>
+                </div>
+            </section>
+
+            <!-- STEP 2: URLS INPUT CARD -->
+            <section class="card-section">
+                <div class="section-header">
+                    <div class="label-with-icon">
+                        <span class="step-badge">2</span>
+                        <label class="section-title" for="txtUrls">Pega los enlaces de tus videos</label>
+                    </div>
+                    <div class="url-badges-group">
+                        <div class="url-counter-badge" id="urlCounter">0 enlaces</div>
+                        <button class="btn-ios-pill" id="btnPasteClipboard" title="Pegar enlaces del portapapeles" type="button">
+                            <span>📋 Pegar</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="textarea-shell">
+                    <textarea id="txtUrls" placeholder="Pega uno o varios enlaces (uno debajo del otro). Puedes pegar una lista entera de clases de Zoom / ISIL con su código de acceso, o arrastrar un archivo .txt aquí." spellcheck="false"></textarea>
+                </div>
+
+                <div class="url-options-bar">
+                    <div class="quality-selector-pill" id="qualitySelector" role="group" aria-label="Calidad de video">
+                        <button class="quality-btn active" data-quality="best" type="button">Máxima</button>
+                        <button class="quality-btn" data-quality="1080" type="button">1080p HD</button>
+                        <button class="quality-btn" data-quality="720" type="button">720p</button>
+                    </div>
+
+                    <div class="right-actions">
+                        <button class="btn-text-action" id="btnReverseUrls" title="Invertir el orden de la lista (útil si las clases aparecen de la más nueva a la más vieja)" type="button">
+                            <span>⇅ Invertir orden</span>
+                        </button>
+                        <button class="btn-text-action" id="btnInspectUrl" title="Ver título y duración del primer enlace" type="button">
+                            <span>🔍 Ver info</span>
+                        </button>
+                        <button class="btn-text-action danger" id="btnClearUrls" type="button">Limpiar</button>
+                    </div>
+                </div>
+
+                <!-- INSPECTION PREVIEW CARD -->
+                <div class="preview-card" id="previewCard" style="display: none;">
+                    <img class="preview-thumb" id="previewThumb" src="" alt="Miniatura del video">
+                    <div class="preview-info">
+                        <h4 id="previewTitle">Título del video</h4>
+                        <div class="preview-meta">
+                            <span id="previewAuthor">Canal</span> • <span id="previewDuration">00:00</span>
+                        </div>
+                    </div>
+                    <button class="btn-close-preview" id="btnClosePreview" aria-label="Cerrar vista previa" type="button">×</button>
+                </div>
+            </section>
+
+            <!-- STEP 3: iOS GROUPED OPTIONS -->
+            <section class="options-grid" aria-label="Opciones de descarga">
+                <div class="option-tile">
+                    <div class="option-text">
+                        <span class="option-title">Solo Audio (MP3)</span>
+                        <span class="option-desc">Guarda solo el sonido (ideal para podcasts o clases)</span>
+                    </div>
+                    <label class="apple-switch">
+                        <input type="checkbox" id="chkAudioOnly">
+                        <span class="switch-slider"></span>
+                    </label>
+                </div>
+
+                <div class="option-tile">
+                    <div class="option-text">
+                        <span class="option-title">Lista completa (Playlist)</span>
+                        <span class="option-desc">Si pegas una lista de YouTube, baja todos los videos</span>
+                    </div>
+                    <label class="apple-switch">
+                        <input type="checkbox" id="chkPlaylist">
+                        <span class="switch-slider"></span>
+                    </label>
+                </div>
+
+                <div class="option-tile">
+                    <div class="option-text">
+                        <span class="option-title">Subtítulos (ES / EN)</span>
+                        <span class="option-desc">Agrega subtítulos dentro del video si existen</span>
+                    </div>
+                    <label class="apple-switch">
+                        <input type="checkbox" id="chkSubtitles">
+                        <span class="switch-slider"></span>
+                    </label>
+                </div>
+
+                <div class="option-tile">
+                    <div class="option-text">
+                        <span class="option-title">Título y portada</span>
+                        <span class="option-desc">Guarda el nombre oficial y carátula del video</span>
+                    </div>
+                    <label class="apple-switch">
+                        <input type="checkbox" id="chkMetadata" checked>
+                        <span class="switch-slider"></span>
+                    </label>
+                </div>
+            </section>
+
+            <!-- LIVE DOWNLOAD PROGRESS CARD -->
+            <section class="telemetry-card" id="progressCard">
+                <div class="telemetry-top">
+                    <div class="media-details">
+                        <div class="status-avatar" id="progressIconBox">
+                            <span id="progressStateIcon">⚡</span>
+                        </div>
+                        <div class="media-title-group">
+                            <h4 id="progressTitle">Preparando descarga...</h4>
+                            <p id="progressSubtitle">Conectando con el servidor</p>
+                        </div>
+                    </div>
+                    <div class="telemetry-actions">
+                        <button class="btn-retry-pill" id="btnRetryFailed" style="display: none;" type="button">
+                            <span>↻ Reintentar fallidos</span>
+                        </button>
+                        <button class="btn-cancel-pill" id="btnCancelDownload" type="button">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18"></line>
+                                <line x1="6" y1="6" x2="18" y2="18"></line>
+                            </svg>
+                            <span>Detener</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="batch-summary" id="batchSummary" style="display: none;"></div>
+                <div class="queue-list" id="queueList" style="display: none;"></div>
+
+                <!-- PROGRESS BAR -->
+                <div class="meter-rail">
+                    <div class="meter-bar" id="progressBarFill"></div>
+                </div>
+
+                <!-- STATS COUNTER -->
+                <div class="metrics-grid">
+                    <div class="metric-block">
+                        <span class="metric-label">Progreso</span>
+                        <span class="metric-value" id="statPercent">0%</span>
+                    </div>
+                    <div class="metric-block">
+                        <span class="metric-label">Velocidad</span>
+                        <span class="metric-value" id="statSpeed">--</span>
+                    </div>
+                    <div class="metric-block">
+                        <span class="metric-label">Restante</span>
+                        <span class="metric-value" id="statEta">--</span>
+                    </div>
+                    <div class="metric-block">
+                        <span class="metric-label">Tamaño</span>
+                        <span class="metric-value" id="statSize">--</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- MAIN ACTION BUTTON -->
+            <button class="btn-cta" id="btnStartDownload" type="button">
+                <span class="btn-cta-text" id="btnStartLabel">Descargar Videos</span>
+            </button>
+        </main>
+
+        <!-- FOOTER BAR -->
+        <footer class="app-footer">
+            <div class="footer-left">
+                <div class="vault-capsule" id="vaultPill" role="button" tabindex="0" aria-label="Gestionar cookies para Zoom, X y videos privados">
+                    <span class="vault-icon" aria-hidden="true">🔑</span>
+                    <span class="vault-status" id="vaultStatusText">Sin cookies</span>
+                    <button class="vault-action" id="btnImportVault" type="button">Importar cookies</button>
+                    <button class="vault-clear-btn" id="btnClearVault" style="display:none;" title="Quitar cookies guardadas" aria-label="Quitar cookies guardadas" type="button">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+                            <line x1="18" y1="6" x2="6" y2="18"></line>
+                            <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <a class="footer-credit" id="linkCredit" href="https://josfer.com" target="_blank" rel="noopener noreferrer" title="Abrir josfer.com en tu navegador">
+                Desarrollado por <span>josfer.com</span>
+            </a>
+
+            <div class="footer-right">
+                <button class="btn-toggle-terminal" id="btnToggleConsole" type="button">
+                    <span>Registro técnico</span>
+                    <span class="chevron-indicator" id="consoleChevron">▾</span>
+                </button>
+            </div>
+        </footer>
+
+        <!-- LOG TERMINAL PANEL -->
+        <div class="terminal-drawer" id="consolePanel">
+            <div class="terminal-header">
+                <div class="terminal-header-title">
+                    <span class="terminal-status-dot"></span>
+                    <span>REGISTRO EN TIEMPO REAL</span>
+                </div>
+                <div class="terminal-header-actions">
+                    <button class="btn-terminal-action" id="btnCopyLogs" title="Copiar registros" type="button">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                        <span id="copyLogsLabel">Copiar</span>
+                    </button>
+                    <button class="btn-terminal-action" id="btnClearLogs" title="Limpiar registros" type="button">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="3 6 5 6 21 6"></polyline>
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                        </svg>
+                        <span>Limpiar</span>
+                    </button>
+                </div>
+            </div>
+            <div class="terminal-view" id="consoleBody">
+                <div class="log-line info"><span class="log-t">--:--:--</span> Sistema listo.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- VAULT AUTH MODAL -->
+    <div class="modal-overlay" id="vaultModal" role="dialog" aria-modal="true" aria-labelledby="vaultModalTitle">
+        <div class="modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <span class="modal-icon">🔑</span>
+                    <h3 id="vaultModalTitle">Acceso a Clases Privadas (Zoom / ISIL)</h3>
+                </div>
+                <button class="btn-close-modal" id="btnCloseVaultModal" aria-label="Cerrar ventana" type="button">&times;</button>
+            </div>
+            <p class="modal-desc">
+                Para bajar grabaciones de <strong>Zoom / ISIL</strong> con inicio de sesión, importa tu archivo <code>cookies.txt</code> (también puedes arrastrarlo sobre esta ventana). Cada video usa una copia aislada para que tu sesión nunca se borre.
+            </p>
+
+            <div class="vault-health-banner" id="vaultHealthBanner" style="display: none;"></div>
+
+            <div class="vault-source-options">
+                <label class="radio-card">
+                    <input type="radio" name="cookieSource" value="file" checked>
+                    <div class="radio-content">
+                        <span class="radio-title">📁 Archivo cookies.txt (Recomendado)</span>
+                        <span class="radio-subtitle" id="vaultFileStatus">Sin archivo cargado</span>
+                    </div>
+                </label>
+                <label class="radio-card">
+                    <input type="radio" name="cookieSource" value="firefox">
+                    <div class="radio-content">
+                        <span class="radio-title">🦊 Mozilla Firefox (Automático)</span>
+                        <span class="radio-subtitle">Usa tu sesión abierta en Firefox sin exportar archivos</span>
+                    </div>
+                </label>
+                <label class="radio-card">
+                    <input type="radio" name="cookieSource" value="edge">
+                    <div class="radio-content">
+                        <span class="radio-title">🌐 Microsoft Edge</span>
+                        <span class="radio-subtitle">En Windows 11 puede requerir exportar cookies.txt</span>
+                    </div>
+                </label>
+                <label class="radio-card">
+                    <input type="radio" name="cookieSource" value="chrome">
+                    <div class="radio-content">
+                        <span class="radio-title">🌐 Google Chrome</span>
+                        <span class="radio-subtitle">En Windows 11 puede requerir exportar cookies.txt</span>
+                    </div>
+                </label>
+                <label class="radio-card">
+                    <input type="radio" name="cookieSource" value="none">
+                    <div class="radio-content">
+                        <span class="radio-title">🔓 Sin llaves (Solo videos públicos)</span>
+                        <span class="radio-subtitle">Ideal para YouTube, Vimeo o videos abiertos</span>
+                    </div>
+                </label>
+            </div>
+
+            <div class="modal-actions-row">
+                <button class="btn-secondary-sm" id="btnModalImportFile" type="button">📁 Importar .txt</button>
+                <button class="btn-secondary-sm" id="btnModalTogglePaste" type="button">📋 Pegar texto</button>
+                <button class="btn-secondary-sm danger" id="btnModalClearVault" type="button">🗑️ Borrar</button>
+            </div>
+
+            <div class="vault-paste-box" id="vaultPasteBox" style="display: none;">
+                <textarea id="txtPasteCookies" placeholder="Pega aquí el contenido de cookies.txt (# Netscape HTTP Cookie File...)"></textarea>
+                <button class="btn-sm-primary" id="btnSavePastedCookies" type="button">Guardar llaves</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- HISTORY MODAL -->
+    <div class="modal-overlay" id="historyModal" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle">
+        <div class="modal-card modal-card-wide">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <span class="modal-icon">🕒</span>
+                    <h3 id="historyModalTitle">Historial de Descargas</h3>
+                </div>
+                <button class="btn-close-modal" id="btnCloseHistoryModal" aria-label="Cerrar historial" type="button">&times;</button>
+            </div>
+            <p class="modal-desc">
+                Tus descargas recientes. Toca <strong>↩</strong> para volver a cargar un enlace o <strong>📂</strong> para abrir su carpeta.
+            </p>
+            <div class="history-list" id="historyList">
+                <div class="history-empty">Aún no hay descargas registradas.</div>
+            </div>
+            <div class="modal-actions-row">
+                <button class="btn-secondary-sm danger" id="btnClearHistory" type="button">🗑️ Limpiar historial</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TOAST NOTIFICATION -->
+    <div class="toast-capsule" id="toast" role="status" aria-live="polite">
+        <div class="toast-badge" id="toastIcon">✓</div>
+        <div class="toast-text" id="toastMsg">Listo</div>
+    </div>
+
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+# ==============================================================================
+# SEGURIDAD PRIMERO: Credenciales, cookies y datos personales (NUNCA SUBIR)
+# ==============================================================================
+vault/
+*cookies*.txt
+*.cookies
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# ==============================================================================
+# Contenido personal y salidas del usuario
+# ==============================================================================
+Videos Grabados/
+*.mp4
+*.mkv
+*.webm
+*.mp3
+*.m4a
+*.part
+*.ytdl
+*.zip
+
+# ==============================================================================
+# Temporales, caches y artefactos de desarrollo
+# ==============================================================================
+_temp/
+__pycache__/
+*.py[cod]
+*$py.class
+.playwright-mcp/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ==============================================================================
+# Binarios pesados de terceros (se descargan desde sus repos oficiales)
+# GitHub limita archivos a 100 MB y mantenerlos fuera deja el repo ligero.
+# ==============================================================================
+motor/
+python_runtime/
